@@ -1,12 +1,25 @@
 use crate::constants::{LAST_COLUMN, LAST_ROW};
 use crate::expressions::types::CellReferenceIndex;
-use crate::functions::util::build_criteria;
+use crate::functions::util::{build_criteria, plain_text_criterion};
+use std::collections::HashMap;
+use std::rc::Rc;
 use crate::{
     calc_result::{CalcResult, Range},
     expressions::parser::{ArrayNode, Node},
     expressions::token::Error,
     model::Model,
 };
+
+/// The rows of a criteria column grouped by their (lowercased) text, with the
+/// values of the parallel cells of a sum column. Built once per evaluation pass
+/// and per pair of columns (see `Evaluation::ifs_index`): thousands of
+/// SUMIF/COUNTIF formulas with a text criterion over the same columns then cost
+/// one scan instead of one each.
+#[derive(Default)]
+pub(crate) struct IfsIndex {
+    /// text → (numbers of the sum column in row order, first error of the sum column, matching rows)
+    groups: HashMap<String, (Vec<f64>, Option<CalcResult>, usize)>,
+}
 
 /// A compiled criterion predicate, as returned by `build_criteria`.
 type Criterion<'c> = Box<dyn Fn(&CalcResult) -> bool + 'c>;
@@ -28,6 +41,64 @@ fn array_node_to_calc_result(node: &ArrayNode, cell: CellReferenceIndex) -> Calc
 }
 
 impl<'a> Model<'a> {
+    /// The index of a single criteria column against a sum column of the same
+    /// height, if the ranges allow one (single columns, not whole columns).
+    fn ifs_index(&mut self, criteria: &Range, sum: &Range) -> Option<Rc<IfsIndex>> {
+        let single = |r: &Range| r.left.column == r.right.column && r.left.sheet == r.right.sheet && r.left.row <= r.right.row;
+        if !single(criteria) || !single(sum) || criteria.right.row - criteria.left.row != sum.right.row - sum.left.row {
+            return None;
+        }
+        if criteria.left.row == 1 && criteria.right.row == LAST_ROW {
+            return None;
+        }
+        let key = (
+            criteria.left.sheet,
+            criteria.left.row,
+            criteria.left.column,
+            criteria.right.row,
+            sum.left.sheet,
+            sum.left.row,
+            sum.left.column,
+        );
+        if let Some(index) = self.evaluation.ifs_index.get(&key) {
+            return Some(index.clone());
+        }
+        let mut index = IfsIndex::default();
+        for offset in 0..=(criteria.right.row - criteria.left.row) {
+            let value = self.evaluate_cell(CellReferenceIndex {
+                sheet: criteria.left.sheet,
+                row: criteria.left.row + offset,
+                column: criteria.left.column,
+            });
+            let text = match value {
+                CalcResult::String(s) => s.to_lowercase(),
+                _ => continue,
+            };
+            let v = self.evaluate_cell(CellReferenceIndex {
+                sheet: sum.left.sheet,
+                row: sum.left.row + offset,
+                column: sum.left.column,
+            });
+            let group = index.groups.entry(text).or_default();
+            group.2 += 1;
+            match v {
+                CalcResult::Number(n) => group.0.push(n),
+                CalcResult::Error { .. } => {
+                    if group.1.is_none() {
+                        group.1 = Some(v);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let index = Rc::new(index);
+        // an abandoned pass keeps nothing: the next pass starts from an empty cache
+        if self.evaluation.restart.is_none() {
+            self.evaluation.ifs_index.insert(key, index.clone());
+        }
+        Some(index)
+    }
+
     pub(crate) fn fn_countif(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() == 2 {
             let arguments = vec![args[0].clone(), args[1].clone()];
@@ -86,6 +157,15 @@ impl<'a> Model<'a> {
                 ranges.push(Range { left, right });
             } else {
                 return CalcResult::new_error(Error::VALUE, cell, "Expected a range".to_string());
+            }
+        }
+        // one text criterion over a column: answered by the index of the column
+        if case_count == 1 {
+            if let Some(text) = plain_text_criterion(&criteria[0], self.locale) {
+                let range = ranges[0].clone();
+                if let Some(index) = self.ifs_index(&range, &range) {
+                    return CalcResult::Number(index.groups.get(&text).map(|g| g.2).unwrap_or(0) as f64);
+                }
             }
         }
         for criterion in criteria.iter() {
@@ -258,6 +338,24 @@ impl<'a> Model<'a> {
                     cell,
                     "Expected a range".to_string(),
                 ));
+            }
+        }
+        // one text criterion over a column: answered by the index of the column
+        if case_count == 1 {
+            if let Some(text) = plain_text_criterion(&criteria[0], self.locale) {
+                let range = ranges[0].clone();
+                if let Some(index) = self.ifs_index(&range, &sum_range) {
+                    let mut apply = apply;
+                    if let Some((values, error, _)) = index.groups.get(&text) {
+                        if let Some(e) = error {
+                            return Err(e.clone());
+                        }
+                        for v in values {
+                            apply(*v);
+                        }
+                    }
+                    return Ok(());
+                }
             }
         }
         for criterion in criteria.iter() {

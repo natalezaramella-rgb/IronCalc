@@ -16,6 +16,7 @@ mod information;
 mod logical;
 mod lookup_and_reference;
 pub(crate) use lookup_and_reference::ExactIndex;
+pub(crate) use statistical::IfsIndex;
 mod macros;
 mod math_and_trigonometry;
 mod spill_functions;

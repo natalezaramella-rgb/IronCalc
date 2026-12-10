@@ -369,6 +369,28 @@ fn result_is_equal_to_empty(calc_result: &CalcResult) -> bool {
 /// it as a date and, on success, fall back to numeric comparison against the
 /// resulting Excel serial. This is what lets COUNTIF/SUMIF/AVERAGEIF (and the
 /// *IFS variants) match date-serial cells with date-string criteria.
+/// When `value` is a criterion that only tests text equality (no operator,
+/// no wildcard, not a number, a boolean, an error or a date), the lowercased
+/// text it matches. Such a criterion matches exactly the text cells with that
+/// text, ignoring case: an index of the criteria range can answer it.
+pub(crate) fn plain_text_criterion(value: &CalcResult, locale: &Locale) -> Option<String> {
+    let s = match value {
+        CalcResult::String(s) => s,
+        _ => return None,
+    };
+    if s.is_empty()
+        || s.starts_with(['<', '>', '='])
+        || s.contains(['*', '?', '~'])
+        || parse_finite_number(s).is_some()
+        || s.to_lowercase().parse::<bool>().is_ok()
+        || crate::expressions::token::is_english_error_string(s)
+        || parse_date_criterion(s, locale).is_some()
+    {
+        return None;
+    }
+    Some(s.to_lowercase())
+}
+
 pub(crate) fn build_criteria<'a>(
     value: &'a CalcResult,
     locale: &'a Locale,

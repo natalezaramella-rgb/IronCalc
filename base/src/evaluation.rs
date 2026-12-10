@@ -403,6 +403,9 @@ pub(crate) struct Evaluation {
     /// thousands of lookups over the same range do not scan it every time.
     /// Rebuilt in every pass.
     pub(crate) exact_lookup: HashMap<(u32, i32, i32, i32), std::rc::Rc<crate::functions::ExactIndex>>,
+    /// Indexes of criteria columns for SUMIF/COUNTIF-like functions with a text
+    /// criterion, per pass (see `IfsIndex`).
+    pub(crate) ifs_index: HashMap<(u32, i32, i32, i32, u32, i32, i32), std::rc::Rc<crate::functions::IfsIndex>>,
     /// True while `evaluate()` is running a pass. Outside a pass (conditional
     /// formatting at load time, formula helpers) there is no driver to restart
     /// anything, so cells are simply evaluated on demand.
@@ -470,6 +473,7 @@ impl Default for Evaluation {
             seen_ranges: Vec::new(),
             restart: None,
             exact_lookup: HashMap::default(),
+            ifs_index: HashMap::default(),
             in_pass: false,
             restarts_in_last_evaluation: 0,
             depth: 0,
@@ -699,6 +703,7 @@ impl<'a> Model<'a> {
         state.seen_ranges.clear();
         state.restart = None;
         state.exact_lookup.clear();
+        state.ifs_index.clear();
         state.depth = 0;
         state.unwinding = false;
         state.circular = circular_anchors.iter().copied().collect();
