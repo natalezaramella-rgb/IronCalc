@@ -398,6 +398,11 @@ pub(crate) struct Evaluation {
     /// Set when the current pass must be abandoned. Every evaluation in
     /// progress then returns without storing anything.
     pub(crate) restart: Option<Restart>,
+    /// Indexes of the first column of the ranges searched by exact lookups
+    /// (VLOOKUP and MATCH with an exact match) in the current pass, so that
+    /// thousands of lookups over the same range do not scan it every time.
+    /// Rebuilt in every pass.
+    pub(crate) exact_lookup: HashMap<(u32, i32, i32, i32), std::rc::Rc<crate::functions::ExactIndex>>,
     /// True while `evaluate()` is running a pass. Outside a pass (conditional
     /// formatting at load time, formula helpers) there is no driver to restart
     /// anything, so cells are simply evaluated on demand.
@@ -464,6 +469,7 @@ impl Default for Evaluation {
             seen: HashMap::default(),
             seen_ranges: Vec::new(),
             restart: None,
+            exact_lookup: HashMap::default(),
             in_pass: false,
             restarts_in_last_evaluation: 0,
             depth: 0,
@@ -692,6 +698,7 @@ impl<'a> Model<'a> {
         state.seen.clear();
         state.seen_ranges.clear();
         state.restart = None;
+        state.exact_lookup.clear();
         state.depth = 0;
         state.unwinding = false;
         state.circular = circular_anchors.iter().copied().collect();

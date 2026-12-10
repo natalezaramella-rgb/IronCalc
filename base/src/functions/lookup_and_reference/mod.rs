@@ -9,6 +9,9 @@ use crate::{
 
 use super::binary_search::binary_search_on_array;
 use super::util::{compare_values, from_wildcard_to_regex, result_matches_regex, values_are_equal};
+use crate::number_format::to_excel_precision;
+use std::collections::HashMap;
+use std::rc::Rc;
 
 mod address_areas;
 mod choosecols_chooserows;
@@ -20,6 +23,60 @@ mod transpose;
 mod trimrange;
 mod wrapcols_wraprows;
 mod xmatch;
+
+/// Where each value first appears in the first column of a range, for exact
+/// lookups. Built once per evaluation pass and per range (see
+/// `Evaluation::exact_lookup`): a sheet with thousands of VLOOKUPs over the
+/// same range then costs one scan of the range instead of one per formula.
+#[derive(Default)]
+pub(crate) struct ExactIndex {
+    /// Lowercased text, as the exact text match compares it.
+    strings: HashMap<String, usize>,
+    /// Numbers rounded to 15 significant digits, as `compare_values` compares them.
+    numbers: HashMap<u64, usize>,
+    booleans: [Option<usize>; 2],
+    /// First empty cell: an empty cell equals 0 for VLOOKUP.
+    empty: Option<usize>,
+}
+
+fn number_key(value: f64) -> u64 {
+    let v = to_excel_precision(value, 15);
+    (if v == 0.0 { 0.0 } else { v }).to_bits()
+}
+
+impl ExactIndex {
+    fn new(values: &[CalcResult]) -> ExactIndex {
+        let mut index = ExactIndex::default();
+        for (i, value) in values.iter().enumerate() {
+            match value {
+                CalcResult::String(s) => {
+                    index.strings.entry(s.to_lowercase()).or_insert(i);
+                }
+                CalcResult::Number(n) => {
+                    index.numbers.entry(number_key(*n)).or_insert(i);
+                }
+                CalcResult::Boolean(b) => {
+                    let slot = &mut index.booleans[usize::from(*b)];
+                    if slot.is_none() {
+                        *slot = Some(i);
+                    }
+                }
+                CalcResult::EmptyCell => {
+                    if index.empty.is_none() {
+                        index.empty = Some(i);
+                    }
+                }
+                _ => {}
+            }
+        }
+        index
+    }
+}
+
+/// True for text that an exact lookup compares as plain text (no wildcards).
+fn is_plain_text(s: &str) -> bool {
+    !s.contains(['*', '?', '~'])
+}
 
 /// Converts a single array element into a scalar [`CalcResult`].
 fn array_node_to_calc_result(node: &ArrayNode, cell: CellReferenceIndex) -> CalcResult {
@@ -201,6 +258,23 @@ impl<'a> Model<'a> {
     /// and in-formula array literals. Used by the vector-based lookup functions
     /// (MATCH, LOOKUP). Returns the appropriate error `CalcResult` when the value
     /// is not a vector or not a valid source.
+    /// The index of the column `column` of `left..right` for this pass.
+    fn exact_index(&mut self, left: &CellReferenceIndex, right: &CellReferenceIndex, column: i32) -> Rc<ExactIndex> {
+        let key = (left.sheet, left.row, column, right.row);
+        if let Some(index) = self.evaluation.exact_lookup.get(&key) {
+            return index.clone();
+        }
+        let top = CellReferenceIndex { sheet: left.sheet, row: left.row, column };
+        let bottom = CellReferenceIndex { sheet: left.sheet, row: right.row, column };
+        let values = self.prepare_array(&top, &bottom, true);
+        let index = Rc::new(ExactIndex::new(&values));
+        // an abandoned pass keeps nothing: the next pass starts from an empty cache
+        if self.evaluation.restart.is_none() {
+            self.evaluation.exact_lookup.insert(key, index.clone());
+        }
+        index
+    }
+
     fn as_vector(
         &mut self,
         value: CalcResult,
@@ -410,6 +484,21 @@ impl<'a> Model<'a> {
         };
         let match_range = self.evaluate_node_in_context(&args[1], cell);
 
+        // Exact match of text in a column: one index of the column per pass
+        if let (0, CalcResult::Range { left, right }, CalcResult::String(s)) = (match_type, &match_range, &target) {
+            if left.column == right.column && left.sheet == right.sheet && is_plain_text(s) {
+                let (left, right) = (*left, *right);
+                return match self.exact_index(&left, &right, left.column).strings.get(&s.to_lowercase()) {
+                    Some(l) => CalcResult::Number(*l as f64 + 1.0),
+                    None => CalcResult::Error {
+                        error: Error::NA,
+                        origin: cell,
+                        message: "Not found".to_string(),
+                    },
+                };
+            }
+        }
+
         // MATCH operates on a vector (a single row or single column). We
         // materialize the second argument, be it a range reference or an array
         // literal, into a flat list of values and then run the search on it.
@@ -597,6 +686,33 @@ impl<'a> Model<'a> {
                 origin: cell,
                 message: "Invalid reference".to_string(),
             };
+        }
+        // Exact lookup over a range: one index of the first column per pass
+        if let (false, LookupTable::Range { left, right }) = (is_sorted, &table) {
+            let found = match &lookup_value {
+                CalcResult::String(s) if is_plain_text(s) => Some(self.exact_index(left, right, left.column).strings.get(&s.to_lowercase()).copied()),
+                CalcResult::Number(n) => {
+                    let index = self.exact_index(left, right, left.column);
+                    let hit = index.numbers.get(&number_key(*n)).copied();
+                    let empty = if *n == 0.0 { index.empty } else { None };
+                    Some(match (hit, empty) {
+                        (Some(a), Some(b)) => Some(a.min(b)),
+                        (a, b) => a.or(b),
+                    })
+                }
+                CalcResult::Boolean(b) => Some(self.exact_index(left, right, left.column).booleans[usize::from(*b)]),
+                _ => None,
+            };
+            if let Some(found) = found {
+                return match found {
+                    Some(row) => table.get(self, row as i32, column_index - 1, cell),
+                    None => CalcResult::Error {
+                        error: Error::NA,
+                        origin: cell,
+                        message: "Not found".to_string(),
+                    },
+                };
+            }
         }
         // We look for `lookup_value` in the first column of the table
         let search_vector = table.first_column(self, cell);
