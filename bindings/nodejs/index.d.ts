@@ -435,6 +435,15 @@ export interface IronCalcTheme {
   /** Followed-hyperlink color. */
   fol_hlink: string;
 }
+
+/**
+ * Which binding artifact the generated loader actually loaded: `'native'` for
+ * a native addon, otherwise the `platformArchABI` of the WASI flavor. Every
+ * flavor napi-rs can build is listed, because `NAPI_RS_NATIVE_LIBRARY_PATH`
+ * can point the loader at a WASI artifact this package does not build itself.
+ */
+export declare const __napiBindingTarget: 'native' | 'wasm32-wasi' | 'wasm32-wasip1'
+
 /**
  * A workbook model implementing the "raw" low level API. Nothing is
  * evaluated automatically: you need to call `evaluate` yourself. There is no
@@ -497,6 +506,12 @@ export declare class Model {
    */
   getCellValue(sheet: number, row: number, column: number): number | string | boolean | null
   /**
+   * Returns the values of the rectangle row1..=row2 x column1..=column2, row
+   * by row (null for empty cells). One call instead of one per cell: reading
+   * a whole sheet cell by cell from JS spends most of its time crossing over.
+   */
+  getRangeValues(sheet: number, row1: number, column1: number, row2: number, column2: number): Array<Array<number | string | boolean | undefined | null>>
+  /**
    * Returns the value of a cell referenced like "Sheet1!C4" as a native JS
    * value (null, string, number or boolean)
    */
@@ -513,6 +528,14 @@ export declare class Model {
   getSheetMarkup(sheet: number): string
   /** Sets the style of a cell from a style object */
   setCellStyle(sheet: number, row: number, column: number, style: CellStyle): void
+  /**
+   * Styles of the rectangle row1..=row2 x column1..=column2 in one call,
+   * conditional formatting included: `styles` holds each distinct style once
+   * and `cells` is, row by row, the index of the style of each cell.
+   */
+  getRangeStyles(sheet: number, row1: number, column1: number, row2: number, column2: number): { styles: Array<ExtendedCellStyle>, cells: Array<Array<number>> }
+  /** Returns the list of conditional formatting rules of the sheet */
+  getConditionalFormattingList(sheet: number): Array<ConditionalFormattingView>
   /** Returns the style of a cell */
   getCellStyle(sheet: number, row: number, column: number): CellStyle
   /** Sets the default style for a whole column */
@@ -834,7 +857,7 @@ export declare const enum CellType {
   LogicalValue = 4,
   ErrorValue = 16,
   Array = 64,
-  CompoundData = 128
+  CompoundData = 128,
 }
 
 /** Returns the column name ("A", "B", ..., "XFD") for a column number (1-indexed) */

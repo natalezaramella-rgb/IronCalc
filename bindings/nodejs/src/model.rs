@@ -393,6 +393,61 @@ impl Model {
       .map_err(to_js_error)
   }
 
+  /// Styles of the rectangle row1..=row2 x column1..=column2 in one call,
+  /// conditional formatting included: `styles` holds each distinct style once
+  /// and `cells` is, row by row, the index of the style of each cell.
+  #[napi(ts_return_type = "{ styles: Array<ExtendedCellStyle>, cells: Array<Array<number>> }")]
+  pub fn get_range_styles<'e>(
+    &self,
+    env: &'e Env,
+    sheet: u32,
+    row1: i32,
+    column1: i32,
+    row2: i32,
+    column2: i32,
+  ) -> Result<Unknown<'e>> {
+    let mut styles: Vec<ironcalc::base::cf_types::ExtendedStyle> = Vec::new();
+    let mut seen: std::collections::HashMap<String, u32> = std::collections::HashMap::new();
+    let mut cells: Vec<Vec<u32>> = Vec::with_capacity((row2 - row1 + 1).max(0) as usize);
+    for row in row1..=row2 {
+      let mut line = Vec::with_capacity((column2 - column1 + 1).max(0) as usize);
+      for column in column1..=column2 {
+        let style = self
+          .model
+          .get_extended_style_for_cell(sheet, row, column)
+          .map_err(to_js_error)?;
+        let key = format!("{style:?}");
+        let index = match seen.get(&key) {
+          Some(i) => *i,
+          None => {
+            let i = styles.len() as u32;
+            seen.insert(key, i);
+            styles.push(style);
+            i
+          }
+        };
+        line.push(index);
+      }
+      cells.push(line);
+    }
+    #[derive(serde::Serialize)]
+    struct RangeStyles {
+      styles: Vec<ironcalc::base::cf_types::ExtendedStyle>,
+      cells: Vec<Vec<u32>>,
+    }
+    env.to_js_value(&RangeStyles { styles, cells }).map_err(to_js_error)
+  }
+
+  /// Returns the list of conditional formatting rules of the sheet
+  #[napi(ts_return_type = "Array<ConditionalFormattingView>")]
+  pub fn get_conditional_formatting_list<'e>(&self, env: &'e Env, sheet: u32) -> Result<Unknown<'e>> {
+    let list = self
+      .model
+      .get_conditional_formatting_list(sheet)
+      .map_err(to_js_error)?;
+    env.to_js_value(&list).map_err(to_js_error)
+  }
+
   /// Returns the style of a cell
   #[napi(ts_return_type = "CellStyle")]
   pub fn get_cell_style<'e>(
