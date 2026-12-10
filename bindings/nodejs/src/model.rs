@@ -269,6 +269,46 @@ impl Model {
     })
   }
 
+  /// Returns the values of the rectangle row1..=row2 x column1..=column2, row
+  /// by row (null for empty cells). One call instead of one per cell: reading
+  /// a whole sheet cell by cell from JS spends most of its time crossing over.
+  #[napi]
+  pub fn get_range_values(
+    &self,
+    sheet: u32,
+    row1: i32,
+    column1: i32,
+    row2: i32,
+    column2: i32,
+  ) -> Result<Vec<Vec<Option<Either3<f64, String, bool>>>>> {
+    let mut out = Vec::with_capacity((row2 - row1 + 1).max(0) as usize);
+    for row in row1..=row2 {
+      let mut values = Vec::with_capacity((column2 - column1 + 1).max(0) as usize);
+      for column in column1..=column2 {
+        if self
+          .model
+          .is_empty_cell(sheet, row, column)
+          .map_err(to_js_error)?
+        {
+          values.push(None);
+          continue;
+        }
+        let value = self
+          .model
+          .get_cell_value_by_index(sheet, row, column)
+          .map_err(to_js_error)?;
+        values.push(match value {
+          CellValue::None => None,
+          CellValue::String(s) => Some(Either3::B(s)),
+          CellValue::Number(f) => Some(Either3::A(f)),
+          CellValue::Boolean(b) => Some(Either3::C(b)),
+        });
+      }
+      out.push(values);
+    }
+    Ok(out)
+  }
+
   /// Returns the value of a cell referenced like "Sheet1!C4" as a native JS
   /// value (null, string, number or boolean)
   #[napi]
