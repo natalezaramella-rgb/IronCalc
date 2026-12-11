@@ -185,7 +185,9 @@ pub(super) fn load_styles<R: Read + std::io::Seek>(
                 }
                 "charset" => {}
                 _ => {
-                    println!("Unexpected feature {feature:?}");
+                    // ZSheets: niente stampe su stdout (una pipe piena farebbe chiudere il server)
+                    #[cfg(debug_assertions)]
+                    eprintln!("Unexpected feature {feature:?}");
                 }
             }
         }
@@ -231,7 +233,9 @@ pub(super) fn load_styles<R: Read + std::io::Seek>(
                     bg_color = get_color_indexed(feature, theme, indexed)?;
                 }
                 _ => {
-                    println!("Unexpected pattern");
+                    // ZSheets: niente stampe su stdout (una pipe piena farebbe chiudere il server)
+                    #[cfg(debug_assertions)]
+                    eprintln!("Unexpected pattern");
                     dbg!(feature);
                 }
             }

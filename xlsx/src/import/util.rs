@@ -87,7 +87,9 @@ pub(super) fn get_color_indexed(
     } else if node.has_attribute("auto") {
         Ok(Color::None)
     } else {
-        println!("Unexpected color node {node:?}");
+        // ZSheets: niente stampe su stdout (una pipe piena farebbe chiudere il server)
+        #[cfg(debug_assertions)]
+        eprintln!("Unexpected color node {node:?}");
         Ok(Color::None)
     }
 }
