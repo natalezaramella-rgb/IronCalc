@@ -536,6 +536,19 @@ export declare class Model {
   getRangeStyles(sheet: number, row1: number, column1: number, row2: number, column2: number): { styles: Array<ExtendedCellStyle>, cells: Array<Array<number>> }
   /** Returns the list of conditional formatting rules of the sheet */
   getConditionalFormattingList(sheet: number): Array<ConditionalFormattingView>
+  /**
+   * Adds a conditional formatting rule (a `CfRuleInput`, as in the base
+   * crate) on `range` and re-evaluates the conditional formatting. With
+   * `first` the rule gets the highest priority, as Excel does for a new rule
+   */
+  addConditionalFormatting(sheet: number, range: string, rule: object, first?: boolean | undefined | null): void
+  /**
+   * Deletes the conditional formatting rule at storage `index` and
+   * re-evaluates the conditional formatting
+   */
+  deleteConditionalFormatting(sheet: number, index: number): void
+  /** Returns the differential format of the conditional formatting rule at `index`, if any */
+  getDxfForConditionalFormatting(sheet: number, index: number): object | null
   /** Returns the style of a cell */
   getCellStyle(sheet: number, row: number, column: number): CellStyle
   /** Sets the default style for a whole column */

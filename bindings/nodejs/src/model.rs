@@ -448,6 +448,49 @@ impl Model {
     env.to_js_value(&list).map_err(to_js_error)
   }
 
+  /// Adds a conditional formatting rule (a `CfRuleInput`, as in the base
+  /// crate) on `range` and re-evaluates the conditional formatting. With
+  /// `first` the rule gets the highest priority, as Excel does for a new rule
+  #[napi]
+  pub fn add_conditional_formatting(&mut self, env: Env, sheet: u32, range: String, #[napi(ts_arg_type = "object")] rule: Unknown, first: Option<bool>) -> Result<()> {
+    let input: ironcalc::base::cf_types::CfRuleInput = env.from_js_value(rule).map_err(to_js_error)?;
+    let priority = self
+      .model
+      .add_conditional_formatting(sheet, &range, input)
+      .map_err(to_js_error)?;
+    if first.unwrap_or(false) {
+      // like Excel, the new rule goes before the others: priority 1, the others move down
+      let ws = self.model.workbook.worksheet_mut(sheet).map_err(to_js_error)?;
+      for cf in ws.conditional_formatting.iter_mut() {
+        cf.priority = if cf.priority == priority { 1 } else { cf.priority + 1 };
+      }
+    }
+    self.model.evaluate_conditional_formatting();
+    Ok(())
+  }
+
+  /// Deletes the conditional formatting rule at storage `index` and
+  /// re-evaluates the conditional formatting
+  #[napi]
+  pub fn delete_conditional_formatting(&mut self, sheet: u32, index: u32) -> Result<()> {
+    self
+      .model
+      .delete_conditional_formatting(sheet, index as usize)
+      .map_err(to_js_error)?;
+    self.model.evaluate_conditional_formatting();
+    Ok(())
+  }
+
+  /// Returns the differential format of the conditional formatting rule at `index`, if any
+  #[napi(ts_return_type = "object | null")]
+  pub fn get_dxf_for_conditional_formatting<'e>(&self, env: &'e Env, sheet: u32, index: u32) -> Result<Unknown<'e>> {
+    let dxf = self
+      .model
+      .get_dxf_for_conditional_formatting(sheet, index as usize)
+      .map_err(to_js_error)?;
+    env.to_js_value(&dxf).map_err(to_js_error)
+  }
+
   /// Returns the style of a cell
   #[napi(ts_return_type = "CellStyle")]
   pub fn get_cell_style<'e>(
